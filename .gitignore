@@ -1,0 +1,22 @@
+.venv/
+node_modules/
+settings/.env
+var/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.sqlite3*
+coverage.xml
+.coverage
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+
+# Editor and operating system files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

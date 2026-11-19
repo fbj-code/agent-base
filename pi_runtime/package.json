@@ -1,0 +1,13 @@
+{
+  "name": "django-pi-agent-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {"node": ">=22.21.1 <23"},
+  "scripts": {"typecheck": "tsc --noEmit"},
+  "dependencies": {
+    "@mariozechner/pi-coding-agent": "0.73.1",
+    "typebox": "1.1.24"
+  },
+  "devDependencies": {"@types/node": "22.18.12", "typescript": "5.9.3"}
+}
