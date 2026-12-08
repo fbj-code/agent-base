@@ -26,7 +26,7 @@ curl -H "Authorization: Bearer $API_TOKEN" \
 # 用返回的会话 id：
 curl -H "Authorization: Bearer $API_TOKEN" \
   -H 'Content-Type: application/json' \
-  -d '{"message":"Call demo_echo with hello"}' \
+  -d '{"message":"List files in the workspace root"}' \
   http://127.0.0.1:8000/api/sessions/SESSION_ID/messages
 # 用返回的运行 id；连接断开不取消运行：
 curl -N -H "Authorization: Bearer $API_TOKEN" \

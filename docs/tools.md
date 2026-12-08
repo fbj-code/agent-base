@@ -1,6 +1,6 @@
 # Python 工具接入契约
 
-`Tool`、`ToolContext` 和 `merge_registries` 定义在 `tools/base.py`，可独立导入，不加载全体工具。`tools.registry` 保留类型导入兼容路径，并负责工具清单和参数校验。默认模块为 `tools.examples`，只提供离线 `demo_echo`。
+`Tool`、`ToolContext` 和 `merge_registries` 定义在 `tools/base.py`，可独立导入，不加载全体工具。`tools.registry` 保留类型导入兼容路径，并负责工具清单和参数校验。默认模块为 `tools.examples`。
 
 ## 添加工具模块
 

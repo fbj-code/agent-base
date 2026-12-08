@@ -19,9 +19,9 @@ async def active_slot(service, actor):
             # Announcements normally arrive as official stdout tool_execution_start.
             service.active[s["id"]].expected_tools.update(
                 {
-                    "c1": ("demo_echo", {"text": "hello"}),
-                    "timeout": ("demo_echo", {"text": "x"}),
-                    "cancel": ("demo_echo", {"text": "x"}),
+                    "c1": ("read_file", {"path": "hello"}),
+                    "timeout": ("read_file", {"path": "x"}),
+                    "cancel": ("read_file", {"path": "x"}),
                 }
             )
             return run, slot
@@ -37,13 +37,13 @@ async def test_tool_identity_validation_allowlist_and_duplicate_calls(service, a
         observed.append(context)
         return args
 
-    original = REGISTRY["demo_echo"]
+    original = REGISTRY["read_file"]
     monkeypatch.setitem(
-        REGISTRY, "demo_echo", Tool(original.name, original.description, original.schema, execute)
+        REGISTRY, "read_file", Tool(original.name, original.description, original.schema, execute)
     )
-    assert await service.execute_tool(slot.token, "demo_echo", {"text": "hello"}, "c1") == {
+    assert await service.execute_tool(slot.token, "read_file", {"path": "hello"}, "c1") == {
         "ok": True,
-        "result": {"text": "hello"},
+        "result": {"path": "hello"},
     }
     assert (observed[0].user_id, observed[0].run_id) == (
         actor.user_id,
@@ -51,21 +51,21 @@ async def test_tool_identity_validation_allowlist_and_duplicate_calls(service, a
     )
     for name, args, expected in [
         ("bash", {}, "not allowed"),
-        ("demo_echo", {"text": "x", "user_id": "evil"}, "Additional properties"),
-        ("demo_echo", {"text": 42}, "not of type"),
+        ("read_file", {"path": "x", "user_id": "evil"}, "Additional properties"),
+        ("read_file", {"path": 42}, "not of type"),
     ]:
         with pytest.raises(ServiceError, match=expected):
             await service.execute_tool(slot.token, name, args, "bad")
     with pytest.raises(RepositoryError, match="already used"):
-        await service.execute_tool(slot.token, "demo_echo", {"text": "hello"}, "c1")
+        await service.execute_tool(slot.token, "read_file", {"path": "hello"}, "c1")
     with pytest.raises(ServiceError, match="not bound"):
-        await service.execute_tool(slot.token, "demo_echo", {"text": "forged"}, "forged-id")
+        await service.execute_tool(slot.token, "read_file", {"path": "forged"}, "forged-id")
     with pytest.raises(ServiceError, match="credential"):
-        await service.execute_tool("alice-token", "demo_echo", {"text": "hello"}, "c2")
+        await service.execute_tool("alice-token", "read_file", {"path": "hello"}, "c2")
     await service.cancel(actor, run["id"])
     await service.active[run["session_id"]].task
     with pytest.raises(ServiceError, match="credential"):
-        await service.execute_tool(slot.token, "demo_echo", {"text": "hello"}, "late")
+        await service.execute_tool(slot.token, "read_file", {"path": "hello"}, "late")
 
 
 async def test_tool_deadline_and_cancellation_reach_python(service, actor, monkeypatch):
@@ -80,15 +80,15 @@ async def test_tool_deadline_and_cancellation_reach_python(service, actor, monke
         finally:
             cancelled.set()
 
-    original = REGISTRY["demo_echo"]
+    original = REGISTRY["read_file"]
     monkeypatch.setitem(
-        REGISTRY, "demo_echo", Tool(original.name, original.description, original.schema, execute)
+        REGISTRY, "read_file", Tool(original.name, original.description, original.schema, execute)
     )
-    result = await service.execute_tool(slot.token, "demo_echo", {"text": "x"}, "timeout")
+    result = await service.execute_tool(slot.token, "read_file", {"path": "x"}, "timeout")
     assert result["error"]["code"] == "tool_timeout"
     assert cancelled.is_set()
     cancelled.clear()
-    task = asyncio.create_task(service.execute_tool(slot.token, "demo_echo", {"text": "x"}, "cancel"))
+    task = asyncio.create_task(service.execute_tool(slot.token, "read_file", {"path": "x"}, "cancel"))
     await started.wait()
     while not await ToolCall.objects.filter(call_id="cancel").aexists():
         await asyncio.sleep(0.01)
@@ -172,7 +172,7 @@ async def test_all_session_and_run_endpoints_are_user_isolated(service, actor, m
 
 
 def test_portable_schema_rejects_unsupported_features():
-    assert manifest()["tools"][0]["name"] == "demo_echo"
+    assert {tool["name"] for tool in manifest()["tools"]} == {"read_file", "list_files", "write_file"}
     for schema in [
         {"$ref": "#/x"},
         {"type": "object", "properties": {}, "additionalProperties": True},
@@ -199,7 +199,7 @@ def test_enum_validates_arguments_and_manifest(kind, values, invalid, monkeypatc
         "additionalProperties": False,
     }
     check_schema(schema)
-    tool = Tool("enum_example", "Enum test", schema, REGISTRY["demo_echo"].execute)
+    tool = Tool("enum_example", "Enum test", schema, REGISTRY["read_file"].execute)
     monkeypatch.setitem(REGISTRY, tool.name, tool)
     exported = next(t for t in manifest()["tools"] if t["name"] == tool.name)
     assert exported["schema"]["properties"]["status"]["enum"] == values

@@ -1,6 +1,6 @@
 # Django + 官方 Pi RPC Agent 通用后端
 
-一个可扩展的 Agent 后端基线：Django ASGI / REST / SSE、官方 `@mariozechner/pi-coding-agent@0.73.1` 子进程、Python 工具，以及终端聊天客户端。默认只包含离线 `demo_echo` 示例，不需要额外外部服务或数据源；实际对话仍需模型服务和 PostgreSQL。
+一个可扩展的 Agent 后端基线：Django ASGI / REST / SSE、官方 `@mariozechner/pi-coding-agent@0.73.1` 子进程、Python 工具，以及终端聊天客户端。默认包含读文件、列出文件、写文件三个离线示例，文件按用户隔离在 `var/files/` 中，不需要额外外部服务或数据源；实际对话仍需模型服务和 PostgreSQL。
 
 Python 负责身份隔离、运行编排、工具执行和展示协议；Pi 负责模型循环、会话文件和上下文压缩。TS Extension 只负责工具桥接，不重复维护 Python 工具定义。没有网页前端。
 

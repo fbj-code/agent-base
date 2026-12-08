@@ -142,7 +142,7 @@ async def test_idle_eviction_and_run_timeout(service, actor, settings):
 async def test_restart_recovers_interrupted_and_worker_lock(service, actor):
     s = await service.create_session(actor)
     stale = await repo.create_run(s["id"], "message")
-    await ToolCall.objects.acreate(run_id=stale["id"], name="demo_echo", call_id="stale")
+    await ToolCall.objects.acreate(run_id=stale["id"], name="read_file", call_id="stale")
     second = AgentService()
     with pytest.raises(BlockingIOError):
         await second.start(check_version=False)
@@ -191,7 +191,7 @@ async def test_late_cancel_status_cannot_overwrite_terminal_run(service, actor):
 async def test_recovery_keeps_tool_run_and_events_atomic(service, actor, monkeypatch):
     session = await service.create_session(actor)
     stale = await repo.create_run(session["id"], "message")
-    call = await ToolCall.objects.acreate(run_id=stale["id"], name="demo_echo", call_id="stale")
+    call = await ToolCall.objects.acreate(run_id=stale["id"], name="read_file", call_id="stale")
     insert = repo._insert_events
 
     def fail_run_event(run_id, events):

@@ -1,5 +1,5 @@
-"""Offline demonstration tools; replace or extend via TOOL_MODULES."""
+"""Offline file tools; replace or extend via TOOL_MODULES."""
 
-from .echo import TOOLS
+from .files import TOOLS
 
 __all__ = ["TOOLS"]

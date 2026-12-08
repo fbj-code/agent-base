@@ -72,7 +72,7 @@ def test_registered_types_extend_without_runtime_changes(monkeypatch):
 
 async def test_expected_tool_failure_publishes_no_content(service, actor, monkeypatch):
     run, slot = await active_slot(service, actor)
-    original = REGISTRY["demo_echo"]
+    original = REGISTRY["read_file"]
 
     async def fail(_args, _context):
         raise ToolError("example_unavailable", "Example temporarily unavailable")
@@ -80,7 +80,7 @@ async def test_expected_tool_failure_publishes_no_content(service, actor, monkey
     monkeypatch.setitem(
         REGISTRY, original.name, Tool(original.name, original.description, original.schema, fail)
     )
-    result = await service.execute_tool(slot.token, original.name, {"text": "hello"}, "c1")
+    result = await service.execute_tool(slot.token, original.name, {"path": "hello"}, "c1")
     assert result["error"]["code"] == "example_unavailable"
     progress = await RunEvent.objects.aget(run_id=run["id"], name="tool.finished")
     assert progress.data == {
@@ -102,15 +102,15 @@ async def test_content_and_tool_result_commit_roll_back_as_a_unit(service, actor
     pk = await repo.claim_tool_call(
         run["id"],
         "atomic",
-        "demo_echo",
-        events=[application_event(EventName.TOOL_STARTED, call_id="atomic", tool_name="demo_echo")],
+        "read_file",
+        events=[application_event(EventName.TOOL_STARTED, call_id="atomic", tool_name="read_file")],
     )
     events = [
         application_event(EventName.CONTENT_BLOCK, id="block", type="text", text="工具完成"),
         application_event(
             EventName.TOOL_FINISHED,
             call_id="atomic",
-            tool_name="demo_echo",
+            tool_name="read_file",
             status="succeeded",
             error=None,
         ),
@@ -132,8 +132,8 @@ async def test_content_and_tool_result_commit_roll_back_as_a_unit(service, actor
 async def test_cancelled_rich_tool_does_not_publish_content(service, actor, monkeypatch):
     run, slot = await active_slot(service, actor)
     active = service.active[run["session_id"]]
-    original = REGISTRY["demo_echo"]
-    arguments = {"text": "hello"}
+    original = REGISTRY["read_file"]
+    arguments = {"path": "hello"}
     active.expected_tools["cancel-block"] = (original.name, arguments)
     started = asyncio.Event()
 
@@ -176,7 +176,7 @@ async def test_rich_tool_content_is_persistent_user_isolated_and_separate_from_m
     service, actor, monkeypatch
 ):
     run, slot = await active_slot(service, actor)
-    original = REGISTRY["demo_echo"]
+    original = REGISTRY["read_file"]
 
     async def rich(_arguments, _context):
         return ToolResult({"count": 1}, (PresentationBlock("text", {"text": "Visible example"}),))
@@ -184,7 +184,7 @@ async def test_rich_tool_content_is_persistent_user_isolated_and_separate_from_m
     monkeypatch.setitem(
         REGISTRY, original.name, Tool(original.name, original.description, original.schema, rich)
     )
-    result = await service.execute_tool(slot.token, original.name, {"text": "hello"}, "c1")
+    result = await service.execute_tool(slot.token, original.name, {"path": "hello"}, "c1")
     assert result["result"]["count"] == 1
     assert "Visible example" not in json.dumps(result)
     content = await service.get_content(actor, run["id"])

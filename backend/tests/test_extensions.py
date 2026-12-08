@@ -15,7 +15,7 @@ from tools.registry import REGISTRY, load_tools, manifest
 
 def test_explicit_modules_merge_export_and_reject_conflicts(monkeypatch):
     module = ModuleType("example_extension")
-    original = REGISTRY["demo_echo"]
+    original = REGISTRY["read_file"]
     tool = Tool("extension_echo", "An offline extension", original.schema, original.execute)
     module.TOOLS = {tool.name: tool}
     monkeypatch.setitem(sys.modules, module.__name__, module)

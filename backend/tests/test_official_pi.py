@@ -14,7 +14,7 @@ from agent.manager import SYSTEM_PROMPT
 from services.runtime import AgentService
 from storage import repository as repo
 from tests.live_server import serve
-from tools.registry import REGISTRY
+from tools.registry import REGISTRY, ToolContext
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -47,12 +47,12 @@ class ScriptedProvider:
                         "index": 0,
                         "id": "echo-1",
                         "type": "function",
-                        "function": {"name": "demo_echo", "arguments": '{"text":"hello"}'},
+                        "function": {"name": "read_file", "arguments": '{"path":"hello"}'},
                     }
                 ],
             }
             if call_tool
-            else {"role": "assistant", "content": "Confirmed hello. The previous exchange used demo_echo."}
+            else {"role": "assistant", "content": "Confirmed hello. The previous exchange used read_file."}
         )
         chunk = {
             "id": "mock",
@@ -86,10 +86,14 @@ async def test_official_pi_tool_payload_bridge_persistence_and_restore(
 ):
     from config.asgi import django_application
 
-    original = REGISTRY["demo_echo"]
-    schema = {**original.schema, "properties": {"text": {"type": "string", "enum": ["hello", "world"]}}}
+    original = REGISTRY["read_file"]
+    schema = {**original.schema, "properties": {"path": {"type": "string", "enum": ["hello", "world"]}}}
     execute = AsyncMock(wraps=original.execute)
     monkeypatch.setitem(REGISTRY, original.name, replace(original, schema=schema, execute=execute))
+    await REGISTRY["write_file"].execute(
+        {"path": "hello", "content": "hello"},
+        ToolContext(actor.user_id, "setup", "setup", asyncio.Event()),
+    )
     svc = AgentService()
     append_events = repo.append_events
     delayed = False
@@ -139,7 +143,7 @@ async def test_official_pi_tool_payload_bridge_persistence_and_restore(
                 run = (
                     await client.post(
                         f"/api/sessions/{session['id']}/messages",
-                        json={"message": "Call demo_echo with hello"},
+                        json={"message": "Call read_file with hello"},
                     )
                 ).json()
                 await asyncio.wait_for(svc.active[session["id"]].task, 20)
@@ -156,11 +160,15 @@ async def test_official_pi_tool_payload_bridge_persistence_and_restore(
                 assert config_file.stat().st_mode & 0o777 == 0o600
                 assert provider.requests[0]["model"] == "local-script"
                 for payload in provider.requests:
-                    assert [t["function"]["name"] for t in payload["tools"]] == ["demo_echo"]
-                    schema = payload["tools"][0]["function"]["parameters"]
+                    assert [t["function"]["name"] for t in payload["tools"]] == sorted(REGISTRY)
+                    schema = next(
+                        t["function"]["parameters"]
+                        for t in payload["tools"]
+                        if t["function"]["name"] == "read_file"
+                    )
                     assert schema["additionalProperties"] is False
-                    assert set(schema["properties"]) == {"text"}
-                    assert schema["properties"]["text"]["enum"] == ["hello", "world"]
+                    assert set(schema["properties"]) == {"path"}
+                    assert schema["properties"]["path"]["enum"] == ["hello", "world"]
                     assert SYSTEM_PROMPT in payload["messages"][0]["content"]
                     assert "expert coding assistant" not in payload["messages"][0]["content"]
                 tool_message = next(m for m in provider.requests[-1]["messages"] if m["role"] == "tool")
@@ -195,6 +203,6 @@ async def test_official_pi_tool_payload_bridge_persistence_and_restore(
                 )
                 await svc.active[session["id"]].task
                 assert (await svc.get_run(actor, resumed["id"]))["status"] == "succeeded"
-                assert any("demo_echo" in str(m.get("content")) for m in provider.requests[-1]["messages"])
+                assert any("read_file" in str(m.get("content")) for m in provider.requests[-1]["messages"])
     finally:
         await svc.close()

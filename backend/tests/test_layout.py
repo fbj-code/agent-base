@@ -88,4 +88,4 @@ def test_system_prompt_loads_from_file_outside_project_root(tmp_path):
     )
     expected = (ROOT / "backend/agent/prompts/system.md").read_text(encoding="utf-8").strip()
     assert result.stdout == expected
-    assert expected.startswith("You are a general-purpose AI assistant")
+    assert expected.startswith("你是通用 AI 助手")

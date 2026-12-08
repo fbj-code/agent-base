@@ -33,13 +33,13 @@ def test_continuous_conversation_and_compaction(monkeypatch, capsys):
                 (
                     3,
                     "tool.started",
-                    {"tool_name": "demo_echo", "call_id": "c1"},
+                    {"tool_name": "read_file", "call_id": "c1"},
                 ),
                 (
                     4,
                     "tool.finished",
                     {
-                        "tool_name": "demo_echo",
+                        "tool_name": "read_file",
                         "call_id": "c1",
                         "status": "succeeded",
                         "error": None,
@@ -62,8 +62,8 @@ def test_continuous_conversation_and_compaction(monkeypatch, capsys):
     assert ("POST", "/api/sessions/session-1/compact", {"instructions": "保留对话"}) in requests
     output = capsys.readouterr().out
     assert "Agent：你好，继续聊吧" in output
-    assert "[工具 demo_echo 开始]" in output
-    assert "[工具 demo_echo 完成]" in output
+    assert "[工具 read_file 开始]" in output
+    assert "[工具 read_file 完成]" in output
     assert "pi.message_update" not in output
 
 
@@ -220,7 +220,7 @@ def test_progress_and_final_partial_line(capsys):
     for status in ("failed", "cancelled", "interrupted"):
         chat.render(
             "tool.finished",
-            {"tool_name": "demo_echo", "status": status, "error": {"message": "工具错误"}},
+            {"tool_name": "read_file", "status": status, "error": {"message": "工具错误"}},
         )
     chat.render("content.delta", {"id": "t1", "type": "text", "delta": "部分文字"})
     chat.render("run.finished", {"status": "cancelled"})
@@ -230,7 +230,7 @@ def test_progress_and_final_partial_line(capsys):
     for label in ("压缩结束", "压缩失败", "压缩取消"):
         assert f"[{label}]" in output
     for label in ("失败", "取消", "中断"):
-        assert f"[工具 demo_echo {label}] 工具错误" in output
+        assert f"[工具 read_file {label}] 工具错误" in output
     assert output.endswith("Agent：部分文字\n")
 
 

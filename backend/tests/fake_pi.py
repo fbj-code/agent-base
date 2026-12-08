@@ -92,7 +92,7 @@ emit(
         "message": json.dumps(
             {
                 "type": "bridge.ready",
-                "active_tools": ["demo_echo"],
+                "active_tools": ["list_files", "read_file", "write_file"],
                 "system_prompt": os.environ["FAKE_SYSTEM_PROMPT"],
             }
         ),

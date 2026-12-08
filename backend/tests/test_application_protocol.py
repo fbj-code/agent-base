@@ -19,13 +19,13 @@ from tools.results import PresentationBlock, ToolResult
     [
         (
             EventName.TOOL_STARTED,
-            {"call_id": "c1", "tool_name": "demo_echo", "args": {"secret": "hidden"}},
+            {"call_id": "c1", "tool_name": "read_file", "args": {"secret": "hidden"}},
         ),
         (
             EventName.TOOL_FINISHED,
             {
                 "call_id": "c1",
-                "tool_name": "demo_echo",
+                "tool_name": "read_file",
                 "status": "succeeded",
                 "error": None,
                 "result": {"private": True},
@@ -33,7 +33,7 @@ from tools.results import PresentationBlock, ToolResult
         ),
         (
             EventName.TOOL_FINISHED,
-            {"call_id": "c1", "tool_name": "demo_echo", "status": "running", "error": None},
+            {"call_id": "c1", "tool_name": "read_file", "status": "running", "error": None},
         ),
         (EventName.CONTENT_DELTA, {"id": "t1", "type": "table", "delta": "wrong type"}),
         (

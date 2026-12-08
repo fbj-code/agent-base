@@ -29,4 +29,4 @@ export API_TOKEN='API_TOKENS_JSON 中的一个 token'
 
 SSE 断开不取消运行。用 `/wait` 续读，不重发消息；运行未确认结束前不能发送下一轮。若提交 HTTP 请求中断且未取得运行 ID，应先查询状态，不盲目重发。客户端不维护第二套模型对话历史，重启服务时需保留数据库和 Pi 会话目录。
 
-`./scripts/demo.sh begin`、重启后 `./scripts/demo.sh resume` 用于真实模型手工验收，检查标记记忆、demo_echo、压缩和恢复；会消耗模型额度。日常使用聊天客户端即可。
+`./scripts/demo.sh begin`、重启后 `./scripts/demo.sh resume` 用于真实模型手工验收，检查标记记忆、文件工具、压缩和恢复；会消耗模型额度。日常使用聊天客户端即可。

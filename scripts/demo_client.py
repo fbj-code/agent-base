@@ -70,24 +70,26 @@ def main():
             )
             events = run(
                 prefix + "/messages",
-                {"message": "Call demo_echo with text hello and report its result."},
+                {
+                    "message": f"请用 write_file 将 {marker} 写入 demo.txt，再用 list_files 列出工作区根目录，最后用 read_file 读取 demo.txt 并报告结果。"
+                },
             )
-            if not any(
-                name == "tool.finished"
-                and value.get("tool_name") == "demo_echo"
-                and value.get("status") == "succeeded"
+            completed = {
+                value.get("tool_name")
                 for name, value in events
-            ):
-                raise RuntimeError("No successful demo_echo call; inspect events and rerun the tool prompt")
+                if name == "tool.finished" and value.get("status") == "succeeded"
+            }
+            if not {"write_file", "list_files", "read_file"} <= completed:
+                raise RuntimeError(
+                    "The file tool walkthrough did not complete; inspect events before retrying."
+                )
             run(
                 prefix + "/messages",
-                {
-                    "message": "What demonstration marker did I ask you to remember, and what did demo_echo return?"
-                },
+                {"message": "我让你记住的标记是什么？刚才读取的 demo.txt 内容是什么？"},
             )
             run(
                 prefix + "/compact",
-                {"instructions": "Preserve the demonstration marker and echo result."},
+                {"instructions": "Preserve the demonstration marker and file result."},
             )
             print(
                 f"Restart the ASGI server with the same data directories, then run: ./scripts/demo.sh resume --state {args.state}"
@@ -98,9 +100,7 @@ def main():
             print("restored:", request("POST", prefix + "/restore", {}))
             run(
                 prefix + "/messages",
-                {
-                    "message": "Continue our earlier conversation: what was the demonstration marker and the demo_echo result?"
-                },
+                {"message": "继续之前的对话：演示标记是什么？请再读取 demo.txt 核对内容。"},
             )
             print("Expected marker:", state["marker"])
 
