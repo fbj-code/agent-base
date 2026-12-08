@@ -118,37 +118,70 @@ def append_event(run_id, name, data):
     return {"id": obj.id, "event": name, "data": data}
 
 
-@database_call
-def events_after(run_id, cursor):
-    return [
-        {"id": obj.id, "event": obj.name, "data": obj.data}
-        for obj in RunEvent.objects.filter(run_id=run_id, id__gt=cursor).order_by("id")[:200]
-    ]
+def _insert_events(run_id, events):
+    # Callers construct protocol payloads; storage preserves their order atomically.
+    RunEvent.objects.bulk_create([RunEvent(run_id=run_id, name=name, data=data) for name, data in events])
 
 
 @database_call
-def recover_interrupted():
+def append_events(run_id, events):
     with transaction.atomic():
-        active = list(Run.objects.filter(status__in=["queued", "running", "cancelling"]))
-        for obj in active:
-            obj.status, obj.finished_at = "interrupted", timezone.now()
-            obj.error = {"code": "server_restart", "message": "In-flight operation was interrupted"}
-            obj.save(update_fields=["status", "finished_at", "error"])
-            RunEvent.objects.create(
-                run=obj, name="run.finished", data={"status": obj.status, "error": obj.error}
-            )
-        ToolCall.objects.filter(status="running").update(status="interrupted", finished_at=timezone.now())
-    return len(active)
+        _insert_events(run_id, events)
 
 
 @database_call
-def claim_tool_call(run_id, call_id, name):
+def events_after(run_id, cursor, *, names=None):
+    events = RunEvent.objects.filter(run_id=run_id, id__gt=cursor)
+    if names is not None:
+        events = events.filter(name__in=names)
+    return [{"id": obj.id, "event": obj.name, "data": obj.data} for obj in events.order_by("id")[:200]]
+
+
+@database_call
+def interrupted_records():
+    return {
+        "runs": list(Run.objects.filter(status__in=["queued", "running", "cancelling"]).values("id")),
+        "calls": list(ToolCall.objects.filter(status="running").values("id", "run_id", "call_id", "name")),
+    }
+
+
+@database_call
+def recover_interrupted(*, runs, calls):
+    # Startup holds the exclusive worker lock; no executions can race this recovery.
+    with transaction.atomic():
+        for call in calls:
+            ToolCall.objects.filter(pk=call["id"]).update(status="interrupted", finished_at=timezone.now())
+            _insert_events(call["run_id"], call["events"])
+        for run in runs:
+            Run.objects.filter(pk=run["id"]).update(
+                status="interrupted", finished_at=timezone.now(), error=run["error"]
+            )
+            _insert_events(run["id"], run["events"])
+    return len(runs)
+
+
+@database_call
+def claim_tool_call(run_id, call_id, name, *, events):
     try:
-        return ToolCall.objects.create(run_id=run_id, call_id=call_id, name=name).pk
+        with transaction.atomic():
+            call = ToolCall.objects.create(run_id=run_id, call_id=call_id, name=name)
+            _insert_events(run_id, events)
+            return call.pk
     except IntegrityError:
         raise RepositoryError("duplicate_call", "Tool call ID already used in this run", 409) from None
 
 
 @database_call
-def finish_tool_call(pk, status, result):
-    ToolCall.objects.filter(pk=pk).update(status=status, result=result, finished_at=timezone.now())
+def finish_tool_call(pk, status, result, *, events):
+    with transaction.atomic():
+        call = ToolCall.objects.get(pk=pk)
+        call.status, call.result, call.finished_at = status, result, timezone.now()
+        call.save(update_fields=["status", "result", "finished_at"])
+        _insert_events(call.run_id, events)
+
+
+@database_call
+def content_events(actor, run_id, *, names):
+    if not Run.objects.filter(pk=run_id, session__user_id=actor.user_id).exists():
+        raise RepositoryError("not_found", "Run not found", 404)
+    return list(RunEvent.objects.filter(run_id=run_id, name__in=names).order_by("id").values("name", "data"))

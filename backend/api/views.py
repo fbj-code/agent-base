@@ -54,7 +54,10 @@ async def session_detail(request, actor, session_id):
 @endpoint({"POST"})
 async def messages(request, actor, session_id):
     data = v.body(request, v.MESSAGE)
-    return JsonResponse(await get_service().submit(actor, session_id, "message", data["message"]), status=202)
+    return JsonResponse(
+        await get_service().submit(actor, session_id, "message", data["message"]),
+        status=202,
+    )
 
 
 @endpoint({"POST"})
@@ -74,6 +77,11 @@ async def restore(request, actor, session_id):
 @endpoint({"GET"})
 async def run_detail(request, actor, run_id):
     return JsonResponse(await get_service().get_run(actor, run_id))
+
+
+@endpoint({"GET"})
+async def run_content(request, actor, run_id):
+    return JsonResponse(await get_service().get_content(actor, run_id))
 
 
 @endpoint({"POST"})

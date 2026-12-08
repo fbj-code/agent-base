@@ -14,10 +14,16 @@ from django.conf import settings
 from agent.events import project
 from agent.manager import SYSTEM_PROMPT, CapacityError, ProcessManager
 from agent.rpc import RpcError
+from protocol.events import CONTENT_EVENTS, PUBLIC_EVENTS, EventName, application_event
+from services.content import content_snapshot, prepare_tool_result
 from services.errors import RepositoryError, ServiceError
+from services.pi_events import PiEventAdapter
+from services.recovery import recover_interrupted
+from services.timings import RunTimings
 from storage import repository as repo
 from tools.export import export_manifest
 from tools.registry import REGISTRY, ToolContext, validate_arguments
+from tools.results import ToolError
 
 log = logging.getLogger(__name__)
 
@@ -34,6 +40,8 @@ class ActiveRun:
     stop_status: str = "cancelled"
     started: bool = False
     expected_tools: dict = field(default_factory=dict)
+    timings: RunTimings | None = None
+    presentation: PiEventAdapter = field(default_factory=lambda: PiEventAdapter(flush_interval=0.05))
 
 
 class AgentService:
@@ -64,7 +72,7 @@ class AgentService:
             if check_version:
                 await self.manager.check_version()
             export_manifest(settings.DATA_DIR / "tools.json")
-            await repo.recover_interrupted()
+            await recover_interrupted()
             self.reaper = asyncio.create_task(self._reap())
         except BaseException:
             self.owner_file.close()
@@ -99,16 +107,21 @@ class AgentService:
         return await asyncio.shield(task)
 
     async def _submit(self, actor, session_id, kind, text):
+        started_at = time.monotonic()
         session_id = str(session_id)
         async with self.lock(session_id):
             record = await repo.session_record(actor, session_id)
             self._ensure_idle(session_id)
             run = await repo.create_run(session_id, kind)
             active = ActiveRun(run["id"], session_id, actor, kind)
+            active.timings = RunTimings(active.id, session_id, started_at)
             self.active[session_id] = active
             # Audit creation before handing execution to an independent task.
             try:
-                await repo.append_event(active.id, "run.created", {"kind": kind})
+                await repo.append_event(
+                    active.id, *application_event(EventName.RUN_CREATED, kind=kind, content_schema_version=1)
+                )
+                await active.timings.emit("submission", started_at)
             except BaseException:
                 self.active.pop(session_id, None)
                 await repo.update_run(active.id, "interrupted")
@@ -219,8 +232,7 @@ class AgentService:
             return await self.get_session(actor, sid)
 
     async def _emit(self, active, event):
-        if event["type"] == "tool_execution_start":
-            active.expected_tools[event["toolCallId"]] = (event["toolName"], event["args"])
+        await active.timings.event(event, manual_compaction=active.kind == "compact")
         if event["type"] == "extension_error":
             raise RpcError("Controlled extension reported an error")
         if event["type"] == "extension_ui_request":
@@ -231,14 +243,34 @@ class AgentService:
                     raise RpcError("Provider tool payload could not be verified")
                 await repo.append_event(active.id, "tools.verified", {"names": names})
             return
-        name, data = project(event)
-        if name is None:
-            return
-        await repo.append_event(active.id, name, data)
+        audit = project(event)
+        # Audit filtering must never decide whether an application event is produced.
+        events = ([audit] if audit is not None else []) + active.presentation.events(event)
+        if events:
+            await repo.append_events(active.id, events)
 
     async def _message(self, active, slot, text):
-        await slot.rpc.command("prompt", message=text, timeout=self.config.run_timeout)
-        await repo.append_event(active.id, "run.accepted", {})
+        def register(event):
+            if event["type"] == "tool_execution_start" and not active.cancelled.is_set():
+                active.expected_tools[event["toolCallId"]] = (event["toolName"], event["args"])
+
+        # Bind only official events received during this run. The HTTP callback
+        # must not wait behind database writes in the presentation consumer.
+        with slot.rpc.observe_events(register):
+            try:
+                await self._message_events(active, slot, text)
+            finally:
+                await self._flush_text(active)
+
+    async def _flush_text(self, active):
+        events = active.presentation.flush()
+        if events:
+            await repo.append_events(active.id, events)
+
+    async def _message_events(self, active, slot, text):
+        async with active.timings.phase("prompt_dispatch"):
+            await slot.rpc.command("prompt", message=text, timeout=self.config.run_timeout)
+        await repo.append_event(active.id, *application_event(EventName.RUN_ACCEPTED))
         ended, compacting, waiting_retry = False, False, False
         final_message = None
         while True:
@@ -252,7 +284,17 @@ class AgentService:
                             final_message.get("errorMessage", "Agent did not complete successfully")
                         )
                     return
-            event = await slot.rpc.next_event()
+            if active.presentation.pending_delta is None:
+                event = await slot.rpc.next_event()
+            else:
+                remaining = (
+                    active.presentation.pending_since + active.presentation.flush_interval - time.monotonic()
+                )
+                try:
+                    event = await asyncio.wait_for(slot.rpc.next_event(), timeout=max(0.001, remaining))
+                except TimeoutError:
+                    await self._flush_text(active)
+                    continue
             await self._emit(active, event)
             kind = event["type"]
             if kind == "agent_start":
@@ -291,12 +333,15 @@ class AgentService:
                 raise asyncio.CancelledError
             await repo.update_run(active.id, "running")
             async with asyncio.timeout(self.config.run_timeout):
-                slot = await self._prepare(record)
+                async with active.timings.phase("prepare"):
+                    slot = await self._prepare(record)
                 if active.kind == "message":
                     await self._message(active, slot, text)
                 else:
-                    await self._compact(active, slot, text)
-                await self._sync_mapping(slot, record, required=active.kind == "message")
+                    async with active.timings.phase("compaction"):
+                        await self._compact(active, slot, text)
+                async with active.timings.phase("session_save"):
+                    await self._sync_mapping(slot, record, required=active.kind == "message")
         except asyncio.CancelledError:
             status = active.stop_status
         except TimeoutError:
@@ -321,13 +366,25 @@ class AgentService:
                 await self.manager.discard(active.session_id)
             elif slot:
                 self.manager.release(slot)
+            await active.timings.finish(status)
             # Finish event is written first; a terminal DB status implies all events are committed.
-            await repo.append_event(active.id, "run.finished", {"status": status, "error": error})
+            await repo.append_event(
+                active.id, *application_event(EventName.RUN_FINISHED, status=status, error=error)
+            )
             await repo.update_run(active.id, status, error)
             self.active.pop(active.session_id, None)
 
     async def get_run(self, actor, run_id):
         return await repo.get_run(actor, run_id)
+
+    async def get_content(self, actor, run_id):
+        events = await repo.content_events(actor, run_id, names=CONTENT_EVENTS)
+        return {
+            "schema_version": 1,
+            "run_id": str(run_id),
+            "role": "assistant",
+            "content": content_snapshot(events),
+        }
 
     async def cancel(self, actor, run_id):
         run = await repo.get_run(actor, run_id)
@@ -344,7 +401,7 @@ class AgentService:
         await repo.get_run(actor, run_id)
         heartbeat_at = time.monotonic()
         while True:
-            batch = await repo.events_after(run_id, cursor)
+            batch = await repo.events_after(run_id, cursor, names=PUBLIC_EVENTS)
             for event in batch:
                 cursor = event["id"]
                 yield f"id: {cursor}\nevent: {event['event']}\ndata: {json.dumps(event['data'], ensure_ascii=False)}\n\n"
@@ -353,7 +410,7 @@ class AgentService:
             run = await repo.get_run(actor, run_id)
             if run["status"] in {"succeeded", "failed", "cancelled", "timed_out", "interrupted"}:
                 # One more read closes the status/events visibility race.
-                if await repo.events_after(run_id, cursor):
+                if await repo.events_after(run_id, cursor, names=PUBLIC_EVENTS):
                     continue
                 return
             if time.monotonic() - heartbeat_at >= 15:
@@ -386,14 +443,23 @@ class AgentService:
         task = asyncio.current_task()
         active.tool_tasks.add(task)
         pk, outcome, result = None, "failed", None
+        blocks = []
         try:
-            pk = await repo.claim_tool_call(active.id, call_id, name)
+            pk = await repo.claim_tool_call(
+                active.id,
+                call_id,
+                name,
+                events=[application_event(EventName.TOOL_STARTED, call_id=call_id, tool_name=name)],
+            )
             # Recheck after database await; cancellation may arrive while claiming.
             if active.cancelled.is_set():
                 raise asyncio.CancelledError
             context = ToolContext(active.actor.user_id, active.session_id, active.id, active.cancelled)
             async with asyncio.timeout(self.config.tool_timeout):
-                result = {"ok": True, "result": await tool.execute(arguments, context)}
+                output = await tool.execute(arguments, context)
+                result, blocks = prepare_tool_result(output)
+            if active.cancelled.is_set():
+                raise asyncio.CancelledError
             outcome = "succeeded"
             return result
         except TimeoutError:
@@ -405,14 +471,40 @@ class AgentService:
             raise
         except RepositoryError:
             raise
+        except ToolError as exc:
+            result = {"ok": False, "error": {"code": exc.code, "message": exc.message}}
+            return result
         except Exception:
             log.exception("Tool execution failed: %s", name)
             result = {"ok": False, "error": {"code": "tool_error", "message": "Tool execution failed"}}
             return result
         finally:
-            if pk:
-                await repo.finish_tool_call(pk, outcome, result)
-            active.tool_tasks.discard(task)
+            try:
+                if pk:
+                    events = (
+                        [application_event(EventName.CONTENT_BLOCK, **block) for block in blocks]
+                        if outcome == "succeeded"
+                        else []
+                    )
+                    events.append(
+                        application_event(
+                            EventName.TOOL_FINISHED,
+                            call_id=call_id,
+                            tool_name=name,
+                            status=outcome,
+                            error=result.get("error")
+                            if isinstance(result, dict) and outcome != "succeeded"
+                            else None,
+                        )
+                    )
+                    await repo.finish_tool_call(
+                        pk,
+                        outcome,
+                        result,
+                        events=events,
+                    )
+            finally:
+                active.tool_tasks.discard(task)
 
     async def close(self):
         self.closed = True

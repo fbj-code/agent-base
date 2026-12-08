@@ -7,7 +7,7 @@ from services.errors import RepositoryError, ServiceError
 from services.identity import Actor
 from storage import repository as repo
 from storage.models import ToolCall
-from tools.registry import REGISTRY, Tool, check_schema, manifest
+from tools.registry import REGISTRY, Tool, check_schema, manifest, validate_arguments
 
 
 async def active_slot(service, actor):
@@ -153,7 +153,7 @@ async def test_all_session_and_run_endpoints_are_user_isolated(service, actor, m
     listed = (await client.get("/api/sessions", headers=auth)).json()["sessions"]
     assert [session["id"] for session in listed] == [bob["id"]]
     session_path, run_path = f"/api/sessions/{alice['id']}", f"/api/runs/{run['id']}"
-    for path in (session_path, run_path, run_path + "/events"):
+    for path in (session_path, run_path, run_path + "/events", run_path + "/content"):
         assert (await client.get(path, headers=auth)).status_code == 404
     for path, data in (
         (session_path + "/messages", {"message": "hello"}),
@@ -180,3 +180,43 @@ def test_portable_schema_rejects_unsupported_features():
     ]:
         with pytest.raises(ValueError):
             check_schema(schema)
+
+
+@pytest.mark.parametrize(
+    "kind,values,invalid",
+    [
+        ("string", ["ready", "paused"], "other"),
+        ("integer", [1, 2], 3),
+        ("number", [1.5, 2.5], 3.5),
+        ("boolean", [True], False),
+    ],
+)
+def test_enum_validates_arguments_and_manifest(kind, values, invalid, monkeypatch):
+    schema = {
+        "type": "object",
+        "properties": {"status": {"type": kind, "enum": values}},
+        "required": ["status"],
+        "additionalProperties": False,
+    }
+    check_schema(schema)
+    tool = Tool("enum_example", "Enum test", schema, REGISTRY["demo_echo"].execute)
+    monkeypatch.setitem(REGISTRY, tool.name, tool)
+    exported = next(t for t in manifest()["tools"] if t["name"] == tool.name)
+    assert exported["schema"]["properties"]["status"]["enum"] == values
+    validate_arguments(tool, {"status": values[0]})
+    with pytest.raises(ValueError, match="is not one of"):
+        validate_arguments(tool, {"status": invalid})
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"type": "string", "enum": [1]},
+        {"type": "integer", "enum": [True]},
+        {"type": "string", "minLength": 2, "enum": ["x"]},
+        {"type": "string", "enum": []},
+    ],
+)
+def test_enum_rejects_inconsistent_definitions(schema):
+    with pytest.raises(ValueError):
+        check_schema(schema)

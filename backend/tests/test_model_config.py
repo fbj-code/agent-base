@@ -9,16 +9,16 @@ from agent.config import RELAY_PROVIDER, resolve_model
 def test_relay_format_and_precedence():
     provider, model, config = resolve_model(
         {
-            "OPENAI_BASE_URL": "https://api.openlux.ai/v1/",
-            "OPENAI_MODEL": "deepseek-v4.1-flash",
+            "OPENAI_BASE_URL": "https://models.example.test/v1/",
+            "OPENAI_MODEL": "example-model",
             "OPENAI_API_KEY": "test-only-key",
             "PI_PROVIDER": "anthropic",
             "PI_MODEL": "ignored",
         }
     )
-    assert (provider, model) == (RELAY_PROVIDER, "deepseek-v4.1-flash")
+    assert (provider, model) == (RELAY_PROVIDER, "example-model")
     definition = config["providers"][provider]
-    assert definition["baseUrl"] == "https://api.openlux.ai/v1"
+    assert definition["baseUrl"] == "https://models.example.test/v1"
     assert definition["api"] == "openai-completions"
     assert definition["apiKey"] == "OPENAI_API_KEY"
     assert definition["models"] == [{"id": model}]

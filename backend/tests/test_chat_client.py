@@ -1,6 +1,7 @@
 """Terminal client tests use scripted HTTP, never an external model."""
 
 import json
+import logging
 
 import httpx
 from scripts.chat_client import ChatClient
@@ -27,16 +28,21 @@ def test_continuous_conversation_and_compaction(monkeypatch, capsys):
             return httpx.Response(202, json={"id": f"run-{count}"})
         if request.url.path.endswith("/events"):
             records = [
-                (1, "pi.message_update", {"type": "text_delta", "delta": "你好"}),
-                (2, "pi.message_update", {"type": "text_delta", "delta": "，继续聊吧"}),
-                (3, "pi.tool_execution_start", {"toolName": "demo_echo", "args": {"text": "hello"}}),
+                (1, "content.delta", {"id": "t1", "type": "text", "delta": "你好"}),
+                (2, "content.delta", {"id": "t1", "type": "text", "delta": "，继续聊吧"}),
+                (
+                    3,
+                    "tool.started",
+                    {"tool_name": "demo_echo", "call_id": "c1"},
+                ),
                 (
                     4,
-                    "pi.tool_execution_end",
+                    "tool.finished",
                     {
-                        "toolName": "demo_echo",
-                        "isError": False,
-                        "result": {"content": [{"type": "text", "text": "hello"}]},
+                        "tool_name": "demo_echo",
+                        "call_id": "c1",
+                        "status": "succeeded",
+                        "error": None,
                     },
                 ),
                 (5, "run.finished", {"status": "succeeded"}),
@@ -56,13 +62,14 @@ def test_continuous_conversation_and_compaction(monkeypatch, capsys):
     assert ("POST", "/api/sessions/session-1/compact", {"instructions": "保留对话"}) in requests
     output = capsys.readouterr().out
     assert "Agent：你好，继续聊吧" in output
-    assert "[工具 demo_echo 完成] hello" in output
+    assert "[工具 demo_echo 开始]" in output
+    assert "[工具 demo_echo 完成]" in output
     assert "pi.message_update" not in output
 
 
 class Disconnect(httpx.SyncByteStream):
     def __iter__(self):
-        yield sse([(1, "pi.message_update", {"type": "text_delta", "delta": "第一段"})]).encode()
+        yield sse([(1, "content.delta", {"id": "t1", "type": "text", "delta": "第一段"})]).encode()
         raise httpx.ReadError("fixture disconnect")
 
 
@@ -85,7 +92,7 @@ def test_sse_reconnect_uses_cursor_without_resubmitting(monkeypatch, capsys):
                 200,
                 text=sse(
                     [
-                        (2, "pi.message_update", {"type": "text_delta", "delta": "第二段"}),
+                        (2, "content.delta", {"id": "t1", "type": "text", "delta": "第二段"}),
                         (3, "run.finished", {"status": "succeeded"}),
                     ]
                 ),
@@ -179,3 +186,65 @@ def test_failed_run_does_not_end_chat(monkeypatch, capsys):
         chat.loop()
     assert calls == 2
     assert "provider unavailable" in capsys.readouterr().out
+
+
+def test_timing_event_is_printed_and_logged_with_run_identity(capsys, caplog):
+    caplog.set_level(logging.INFO, logger="chat.timing")
+    chat = ChatClient(None, "s")
+    chat.run_id = "r"
+    data = {"stage": "model", "duration_ms": 1234, "status": "succeeded", "round": 2}
+    chat.render("run.timing", data)
+    assert "[耗时] 模型响应 第 2 轮：1.234s" in capsys.readouterr().out
+    assert json.loads(caplog.records[-1].message) == {"session_id": "s", "run_id": "r", **data}
+    chat.render("content.delta", {"id": "t1", "type": "text", "delta": "前半句"})
+    for stage in [
+        "session_open",
+        "http_submit",
+        "submission",
+        "prompt_dispatch",
+        "model_first_output",
+        "session_save",
+    ]:
+        detail = {**data, "stage": stage}
+        chat.render("run.timing", detail)
+        assert json.loads(caplog.records[-1].message) == {"session_id": "s", "run_id": "r", **detail}
+    chat.render("content.delta", {"id": "t1", "type": "text", "delta": "后半句"})
+    assert capsys.readouterr().out == "Agent：前半句后半句"
+
+
+def test_progress_and_final_partial_line(capsys):
+    chat = ChatClient(None)
+    chat.render("compaction.started", {"reason": "threshold"})
+    for status in ("succeeded", "failed", "cancelled"):
+        chat.render("compaction.finished", {"status": status, "error": {"message": "压缩错误"}})
+    for status in ("failed", "cancelled", "interrupted"):
+        chat.render(
+            "tool.finished",
+            {"tool_name": "demo_echo", "status": status, "error": {"message": "工具错误"}},
+        )
+    chat.render("content.delta", {"id": "t1", "type": "text", "delta": "部分文字"})
+    chat.render("run.finished", {"status": "cancelled"})
+    assert not chat.line_open
+    output = capsys.readouterr().out
+    assert "[正在压缩上下文…]" in output
+    for label in ("压缩结束", "压缩失败", "压缩取消"):
+        assert f"[{label}]" in output
+    for label in ("失败", "取消", "中断"):
+        assert f"[工具 demo_echo {label}] 工具错误" in output
+    assert output.endswith("Agent：部分文字\n")
+
+
+def test_content_blocks_render_once_and_ignore_internal_events(capsys):
+    with httpx.Client(base_url="http://test") as client:
+        chat = ChatClient(client)
+        chat.render("pi.message_update", {"type": "text_delta", "delta": "private"})
+        chat.render("content.delta", {"id": "t1", "type": "text", "delta": "Hello"})
+        chat.render("content.block", {"id": "t1", "type": "text", "text": "Hello world"})
+        chat.render("content.block", {"id": "t1", "type": "text", "text": "Hello world"})
+        block = {"id": "future", "type": "table", "rows": [[1]]}
+        chat.render("content.block", block)
+        chat.render("content.block", block)
+    output = capsys.readouterr().out
+    assert output.count("Hello world") == 1
+    assert output.count("暂不支持在终端展示 table") == 1
+    assert "private" not in output

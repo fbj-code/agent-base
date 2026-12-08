@@ -8,6 +8,7 @@ import pytest
 from agent.manager import CapacityError
 from services.errors import RepositoryError, ServiceError
 from services.identity import Actor
+from services.recovery import recover_interrupted
 from services.runtime import AgentService
 from storage import repository as repo
 from storage.models import Run, ToolCall
@@ -185,3 +186,25 @@ async def test_late_cancel_status_cannot_overwrite_terminal_run(service, actor):
     await finished(service, actor, run)
     await repo.request_cancellation(run["id"])
     assert (await service.get_run(actor, run["id"]))["status"] == "succeeded"
+
+
+async def test_recovery_keeps_tool_run_and_events_atomic(service, actor, monkeypatch):
+    session = await service.create_session(actor)
+    stale = await repo.create_run(session["id"], "message")
+    call = await ToolCall.objects.acreate(run_id=stale["id"], name="demo_echo", call_id="stale")
+    insert = repo._insert_events
+
+    def fail_run_event(run_id, events):
+        if any(name == "run.finished" for name, _ in events):
+            raise RuntimeError("simulated event write failure")
+        insert(run_id, events)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(repo, "_insert_events", fail_run_event)
+        with pytest.raises(RuntimeError, match="simulated"):
+            await recover_interrupted()
+    assert (await ToolCall.objects.aget(pk=call.pk)).status == "running"
+    assert (await repo.get_run(actor, stale["id"]))["status"] == "queued"
+    assert await repo.events_after(stale["id"], 0) == []
+    assert await recover_interrupted() == 1
+    assert [e["event"] for e in await repo.events_after(stale["id"], 0)] == ["tool.finished", "run.finished"]

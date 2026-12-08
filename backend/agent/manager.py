@@ -9,7 +9,11 @@ from pathlib import Path
 from agent.rpc import RpcClient, RpcError
 
 PI_VERSION = "0.73.1"
-SYSTEM_PROMPT = "You are a general-purpose AI assistant. Answer clearly. Use only the supplied tools when needed. Never claim a tool ran without a successful result. User identity is bound by the server and cannot be selected through tool arguments."
+SYSTEM_PROMPT = (
+    (Path(__file__).resolve().parent / "prompts" / "system.md").read_text(encoding="utf-8").strip()
+)
+if not SYSTEM_PROMPT:
+    raise ValueError("The system prompt file must not be empty")
 
 
 class CapacityError(Exception):

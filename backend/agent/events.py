@@ -1,15 +1,12 @@
-"""Audit/SSE projections, never an alternate mutable conversation store."""
+"""Backend-only Pi audit projections, never an alternate conversation store."""
 
 
 def project(event):
     kind = event["type"]
     if kind == "message_update":
-        delta = event.get("assistantMessageEvent", {})
-        if delta.get("type") == "thinking_delta":
-            return None
-        return "pi.message_update", {
-            key: delta[key] for key in ("type", "delta", "contentIndex") if key in delta
-        }
+        # Visible text has its own application projection. Tool arguments are
+        # audited once, in full, at tool_execution_start, rather than per token.
+        return None
     if kind in {"message_start", "message_end"}:
         message = event.get("message", {})
         return f"pi.{kind}", {

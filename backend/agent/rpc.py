@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import time
 import uuid
 
 log = logging.getLogger(__name__)
@@ -14,6 +15,14 @@ class RpcError(Exception):
     pass
 
 
+class RpcEvent(dict):
+    """Receipt time stays outside the official event payload."""
+
+    def __init__(self, payload):
+        super().__init__(payload)
+        self.received_at = time.monotonic()
+
+
 class RpcClient:
     def __init__(self, process, timeout=15):
         self.process, self.timeout = process, timeout
@@ -21,6 +30,7 @@ class RpcClient:
         self.events = asyncio.Queue(maxsize=4096)
         self.write_lock = asyncio.Lock()
         self.error = None
+        self.event_observer = None
         self.stdout_task = asyncio.create_task(self._read_stdout())
         self.stderr_task = asyncio.create_task(self._read_stderr())
 
@@ -57,6 +67,17 @@ class RpcClient:
         finally:
             self.pending.pop(request_id, None)
 
+    @contextlib.contextmanager
+    def observe_events(self, observer):
+        """Observe receipt synchronously, independently of event persistence."""
+        if self.event_observer is not None:
+            raise RpcError("An event observer is already attached")
+        self.event_observer = observer
+        try:
+            yield
+        finally:
+            self.event_observer = None
+
     async def _read_stdout(self):
         try:
             while True:
@@ -80,10 +101,13 @@ class RpcClient:
                             future.set_result(obj)
                     # A timed-out request's late response is never reclassified as an event.
                 else:
+                    event = RpcEvent(obj)
                     try:
-                        self.events.put_nowait(obj)
+                        self.events.put_nowait(event)
                     except asyncio.QueueFull as exc:
                         raise RpcError("Pi event queue overflow") from exc
+                    if self.event_observer is not None:
+                        self.event_observer(event)
         except asyncio.CancelledError:
             raise
         except Exception as exc:

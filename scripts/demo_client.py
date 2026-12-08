@@ -70,12 +70,12 @@ def main():
             )
             events = run(
                 prefix + "/messages",
-                {"message": 'Call demo_echo with text exactly "hello from Python". Report its result.'},
+                {"message": "Call demo_echo with text hello and report its result."},
             )
             if not any(
-                name == "pi.tool_execution_end"
-                and value.get("toolName") == "demo_echo"
-                and not value.get("isError", False)
+                name == "tool.finished"
+                and value.get("tool_name") == "demo_echo"
+                and value.get("status") == "succeeded"
                 for name, value in events
             ):
                 raise RuntimeError("No successful demo_echo call; inspect events and rerun the tool prompt")
@@ -85,7 +85,10 @@ def main():
                     "message": "What demonstration marker did I ask you to remember, and what did demo_echo return?"
                 },
             )
-            run(prefix + "/compact", {"instructions": "Preserve the demonstration marker and echo result."})
+            run(
+                prefix + "/compact",
+                {"instructions": "Preserve the demonstration marker and echo result."},
+            )
             print(
                 f"Restart the ASGI server with the same data directories, then run: ./scripts/demo.sh resume --state {args.state}"
             )

@@ -35,7 +35,7 @@ def body(request, schema):
     if len(request.body) > 64 * 1024:
         raise ServiceError("body_too_large", "Request body exceeds 64 KiB", 413)
     try:
-        result = json.loads(request.body or b"{}")
+        result = json.loads(request.body or b"{}", parse_constant=_invalid_constant)
     except (ValueError, UnicodeError):
         raise ServiceError("invalid_json", "Invalid JSON request body", 400) from None
     errors = list(Draft7Validator(schema).iter_errors(result))
@@ -53,3 +53,7 @@ def cursor(request):
         return result
     except ValueError:
         raise ServiceError("invalid_cursor", "Event cursor must be a nonnegative integer", 422) from None
+
+
+def _invalid_constant(_value):
+    raise ValueError("Non-finite JSON number")

@@ -9,6 +9,7 @@ urlpatterns = [
     path("api/sessions/<uuid:session_id>/compact", views.compact),
     path("api/sessions/<uuid:session_id>/restore", views.restore),
     path("api/runs/<uuid:run_id>", views.run_detail),
+    path("api/runs/<uuid:run_id>/content", views.run_content),
     path("api/runs/<uuid:run_id>/events", views.events),
     path("api/runs/<uuid:run_id>/cancel", views.cancel),
     path("internal/tools/execute", views.execute_tool),

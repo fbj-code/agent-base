@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+from dataclasses import replace
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -12,6 +14,7 @@ from agent.manager import SYSTEM_PROMPT
 from services.runtime import AgentService
 from storage import repository as repo
 from tests.live_server import serve
+from tools.registry import REGISTRY
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -77,10 +80,31 @@ class ScriptedProvider:
         await send({"type": "http.response.body", "body": body})
 
 
-async def test_official_pi_tool_payload_bridge_persistence_and_restore(runtime_settings, actor, monkeypatch):
+@pytest.mark.parametrize("audit_delay", [0, 1.2])
+async def test_official_pi_tool_payload_bridge_persistence_and_restore(
+    runtime_settings, actor, monkeypatch, audit_delay
+):
     from config.asgi import django_application
 
+    original = REGISTRY["demo_echo"]
+    schema = {**original.schema, "properties": {"text": {"type": "string", "enum": ["hello", "world"]}}}
+    execute = AsyncMock(wraps=original.execute)
+    monkeypatch.setitem(REGISTRY, original.name, replace(original, schema=schema, execute=execute))
     svc = AgentService()
+    append_events = repo.append_events
+    delayed = False
+
+    async def slow_audit(run_id, events):
+        nonlocal delayed
+        if audit_delay and not delayed and any(name == "pi.turn_start" for name, _ in events):
+            delayed = True
+            # Delay persistence beyond the callback registration deadline.
+            await asyncio.sleep(audit_delay)
+            assert svc.active[session["id"]].expected_tools
+            execute.assert_awaited_once()
+        return await append_events(run_id, events)
+
+    monkeypatch.setattr(repo, "append_events", slow_audit)
     svc.manager.credential_names = []  # No real provider credentials can reach this process.
     await svc.start()
     monkeypatch.setattr("services.runtime._service", svc)
@@ -122,6 +146,7 @@ async def test_official_pi_tool_payload_bridge_persistence_and_restore(runtime_s
                 status = (await client.get(f"/api/runs/{run['id']}")).json()
                 assert status["status"] == "succeeded", status
                 assert len(provider.requests) == 2
+                assert svc.manager.slots[session["id"]].rpc.event_observer is None
                 assert provider.authorizations == [b"Bearer local-test-key"] * 2
                 config_file = (
                     runtime_settings.DATA_DIR / "processes" / session["id"] / "pi-config" / "models.json"
@@ -135,6 +160,7 @@ async def test_official_pi_tool_payload_bridge_persistence_and_restore(runtime_s
                     schema = payload["tools"][0]["function"]["parameters"]
                     assert schema["additionalProperties"] is False
                     assert set(schema["properties"]) == {"text"}
+                    assert schema["properties"]["text"]["enum"] == ["hello", "world"]
                     assert SYSTEM_PROMPT in payload["messages"][0]["content"]
                     assert "expert coding assistant" not in payload["messages"][0]["content"]
                 tool_message = next(m for m in provider.requests[-1]["messages"] if m["role"] == "tool")
